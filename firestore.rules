@@ -1,0 +1,463 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Pillar 0: Global Default-Deny Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ------------------------------------------------------------------
+    // Global Hardened Primitives
+    // ------------------------------------------------------------------
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerifiedUser() && request.auth.token.email == 'vikassurate06@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin() || (
+        isVerifiedUser() &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isManager() {
+      return isVerifiedUser() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'manager';
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidShortString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isValidBoundedIdList(arr, maxLen) {
+      return arr is list && arr.size() >= 1 && arr.size() <= maxLen && isValidId(arr[0]);
+    }
+
+    function isValidBoundedAttachmentList(arr, maxLen) {
+      return arr is list && arr.size() <= maxLen && (arr.size() == 0 || arr[0] is map);
+    }
+
+    // ------------------------------------------------------------------
+    // Validation Blueprints (Anti-Update-Gap)
+    // ------------------------------------------------------------------
+    function isValidAdminRecord(data, uid) {
+      return data.keys().hasAll(['uid', 'grantedAt']) &&
+        data.keys().hasOnly(['uid', 'grantedAt']) &&
+        isValidId(data.uid) &&
+        data.uid == uid &&
+        data.grantedAt is timestamp;
+    }
+
+    function isValidUserDirectory(data, userId) {
+      return data.keys().hasAll(['userId', 'name', 'role', 'department', 'designation', 'status', 'createdAt']) &&
+        data.keys().hasOnly(['userId', 'name', 'role', 'department', 'designation', 'profileImage', 'status', 'createdAt']) &&
+        isValidId(data.userId) &&
+        data.userId == userId &&
+        isValidShortString(data.name, 2, 100) &&
+        data.role in ['admin', 'manager', 'employee'] &&
+        isValidShortString(data.department, 1, 80) &&
+        isValidShortString(data.designation, 1, 100) &&
+        (!('profileImage' in data) || (data.profileImage is string && data.profileImage.size() <= 200000)) &&
+        data.status in ['active', 'inactive'] &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidUserPrivate(data, userId) {
+      return data.keys().hasAll(['userId', 'name', 'email', 'role', 'department', 'status', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'userId', 'name', 'email', 'role', 'department', 'designation',
+          'profileImage', 'status', 'emailNotifications', 'deadlineAlerts',
+          'reviewNotifications', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.userId) &&
+        data.userId == userId &&
+        isValidShortString(data.name, 2, 100) &&
+        isValidShortString(data.email, 3, 160) &&
+        data.role in ['admin', 'manager', 'employee'] &&
+        isValidShortString(data.department, 1, 80) &&
+        (!('designation' in data) || isValidShortString(data.designation, 1, 100)) &&
+        (!('profileImage' in data) || (data.profileImage is string && data.profileImage.size() <= 200000)) &&
+        data.status in ['active', 'inactive'] &&
+        (!('emailNotifications' in data) || data.emailNotifications is bool) &&
+        (!('deadlineAlerts' in data) || data.deadlineAlerts is bool) &&
+        (!('reviewNotifications' in data) || data.reviewNotifications is bool) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidDepartment(data, departmentId) {
+      return data.keys().hasAll(['departmentId', 'departmentName', 'managerId', 'createdAt', 'updatedAt']) &&
+        data.keys().hasOnly(['departmentId', 'departmentName', 'managerId', 'description', 'createdAt', 'updatedAt']) &&
+        isValidId(data.departmentId) &&
+        data.departmentId == departmentId &&
+        isValidShortString(data.departmentName, 2, 80) &&
+        isValidId(data.managerId) &&
+        (!('description' in data) || (data.description is string && data.description.size() <= 300)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidTask(data, taskId) {
+      return data.keys().hasAll([
+          'taskId', 'code', 'title', 'description', 'assignedBy', 'assignedTo',
+          'assignedToIds', 'department', 'category', 'priority', 'status',
+          'startDate', 'dueDate', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'taskId', 'code', 'title', 'description', 'assignedBy', 'assignedTo',
+          'assignedToIds', 'department', 'category', 'priority', 'status',
+          'startDate', 'dueDate', 'attachments', 'completionProof',
+          'completionRemarks', 'feedback', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.taskId) &&
+        data.taskId == taskId &&
+        isValidShortString(data.code, 3, 20) &&
+        isValidShortString(data.title, 3, 160) &&
+        isValidShortString(data.description, 1, 3000) &&
+        isValidId(data.assignedBy) &&
+        isValidId(data.assignedTo) &&
+        isValidBoundedIdList(data.assignedToIds, 10) &&
+        isValidShortString(data.department, 1, 80) &&
+        isValidShortString(data.category, 1, 60) &&
+        data.priority in ['Low', 'Medium', 'High', 'Urgent'] &&
+        data.status in ['Pending', 'In Progress', 'Submitted', 'Completed', 'Rejected'] &&
+        isValidShortString(data.startDate, 8, 32) &&
+        isValidShortString(data.dueDate, 8, 32) &&
+        (!('attachments' in data) || isValidBoundedAttachmentList(data.attachments, 10)) &&
+        (!('completionProof' in data) || isValidBoundedAttachmentList(data.completionProof, 10)) &&
+        (!('completionRemarks' in data) || (data.completionRemarks is string && data.completionRemarks.size() <= 1500)) &&
+        (!('feedback' in data) || (data.feedback is string && data.feedback.size() <= 1500)) &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidComment(data, taskId, commentId) {
+      return data.keys().hasAll(['commentId', 'taskId', 'userId', 'authorName', 'participantIds', 'message', 'createdAt']) &&
+        data.keys().hasOnly(['commentId', 'taskId', 'userId', 'authorName', 'participantIds', 'message', 'createdAt']) &&
+        isValidId(data.commentId) &&
+        data.commentId == commentId &&
+        isValidId(data.taskId) &&
+        data.taskId == taskId &&
+        isValidId(data.userId) &&
+        data.userId == request.auth.uid &&
+        isValidShortString(data.authorName, 1, 100) &&
+        isValidBoundedIdList(data.participantIds, 12) &&
+        isValidShortString(data.message, 1, 1500) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidNotification(data, notificationId) {
+      return data.keys().hasAll(['notificationId', 'userId', 'title', 'message', 'type', 'isRead', 'createdAt']) &&
+        data.keys().hasOnly(['notificationId', 'userId', 'title', 'message', 'type', 'taskId', 'isRead', 'createdAt']) &&
+        isValidId(data.notificationId) &&
+        data.notificationId == notificationId &&
+        isValidId(data.userId) &&
+        isValidShortString(data.title, 1, 140) &&
+        isValidShortString(data.message, 1, 500) &&
+        data.type in ['assigned', 'deadline', 'overdue', 'submitted', 'approved', 'rejected', 'feedback'] &&
+        (!('taskId' in data) || isValidId(data.taskId)) &&
+        data.isRead is bool &&
+        data.createdAt is timestamp;
+    }
+
+    // ------------------------------------------------------------------
+    // Collection: /admins/{uid}
+    // ------------------------------------------------------------------
+    match /admins/{uid} {
+      allow get: if isVerifiedUser() && isValidId(uid) && (request.auth.uid == uid || isAdmin());
+      allow list: if false;
+      allow create: if isVerifiedUser() && isValidId(uid) && isValidAdminRecord(incoming(), uid) &&
+        incoming().grantedAt == request.time &&
+        isAdmin();
+      allow update: if false;
+      allow delete: if isVerifiedUser() && isValidId(uid) && isAdmin();
+    }
+
+    // ------------------------------------------------------------------
+    // Collection: /userDirectory/{userId} (Non-PII Workspace Profiles)
+    // ------------------------------------------------------------------
+    match /userDirectory/{userId} {
+      allow get: if isVerifiedUser() && isValidId(userId) && (resource.data.status in ['active', 'inactive']);
+      allow list: if isVerifiedUser() && resource.data.status in ['active', 'inactive'];
+      allow create: if isVerifiedUser() && isValidId(userId) &&
+        isValidUserDirectory(incoming(), userId) &&
+        incoming().createdAt == request.time &&
+        (
+          (isOwner(userId) && incoming().role == 'employee' && incoming().status == 'active') ||
+          isAdmin()
+        );
+      allow update: if isVerifiedUser() && isValidId(userId) &&
+        isValidUserDirectory(incoming(), userId) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().userId == existing().userId &&
+        (
+          isAdmin() ||
+          (
+            isOwner(userId) &&
+            incoming().role == existing().role &&
+            incoming().status == existing().status &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'department', 'designation', 'profileImage'])
+          )
+        );
+      allow delete: if isVerifiedUser() && isValidId(userId) && isAdmin();
+    }
+
+    // ------------------------------------------------------------------
+    // Collection: /users/{userId} (Private PII & Preferences)
+    // ------------------------------------------------------------------
+    match /users/{userId} {
+      allow get: if isVerifiedUser() && isValidId(userId) && (isOwner(userId) || isAdmin());
+      allow list: if isVerifiedUser() && (resource.data.userId == request.auth.uid || isBootstrappedAdmin());
+      allow create: if isVerifiedUser() && isValidId(userId) &&
+        isValidUserPrivate(incoming(), userId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        (
+          (
+            isOwner(userId) &&
+            incoming().email == request.auth.token.email &&
+            incoming().role == 'employee' &&
+            incoming().status == 'active'
+          ) ||
+          isAdmin()
+        );
+      allow update: if isVerifiedUser() && isValidId(userId) &&
+        isValidUserPrivate(incoming(), userId) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().userId == existing().userId &&
+        (
+          isAdmin() ||
+          (
+            isOwner(userId) &&
+            incoming().role == existing().role &&
+            incoming().email == existing().email &&
+            incoming().status == existing().status &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'department', 'designation', 'profileImage',
+              'emailNotifications', 'deadlineAlerts', 'reviewNotifications', 'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isVerifiedUser() && isValidId(userId) && isAdmin();
+    }
+
+    // ------------------------------------------------------------------
+    // Collection: /departments/{departmentId}
+    // ------------------------------------------------------------------
+    match /departments/{departmentId} {
+      allow get: if isVerifiedUser() && isValidId(departmentId) && resource.data.departmentName is string;
+      allow list: if isVerifiedUser() && resource.data.departmentName is string;
+      allow create: if isVerifiedUser() && isValidId(departmentId) &&
+        isValidDepartment(incoming(), departmentId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isAdmin();
+      allow update: if isVerifiedUser() && isValidId(departmentId) &&
+        isValidDepartment(incoming(), departmentId) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().departmentId == existing().departmentId &&
+        (
+          isAdmin() ||
+          (
+            existing().managerId == request.auth.uid &&
+            incoming().managerId == existing().managerId &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['departmentName', 'description', 'updatedAt'])
+          )
+        );
+      allow delete: if isVerifiedUser() && isValidId(departmentId) && isAdmin();
+    }
+
+    // ------------------------------------------------------------------
+    // Collection: /tasks/{taskId}
+    // ------------------------------------------------------------------
+    match /tasks/{taskId} {
+      allow get: if isVerifiedUser() && isValidId(taskId) && (
+        isAdmin() ||
+        existing().assignedBy == request.auth.uid ||
+        request.auth.uid in existing().assignedToIds ||
+        existing().assignedTo == request.auth.uid
+      );
+
+      // Pillar 8: Secure List Queries (No get()/exists() inside allow list!)
+      allow list: if isVerifiedUser() && (
+        isBootstrappedAdmin() ||
+        resource.data.assignedBy == request.auth.uid ||
+        resource.data.assignedTo == request.auth.uid ||
+        request.auth.uid in resource.data.assignedToIds
+      );
+
+      allow create: if isVerifiedUser() && isValidId(taskId) &&
+        isValidTask(incoming(), taskId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        incoming().status == 'Pending' &&
+        (
+          isAdmin() ||
+          (isManager() && incoming().assignedBy == request.auth.uid)
+        );
+
+      allow update: if isVerifiedUser() && isValidId(taskId) &&
+        isValidTask(incoming(), taskId) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().taskId == existing().taskId &&
+        incoming().assignedBy == existing().assignedBy &&
+        (
+          // Tier 1: Admin override (can edit/correct any state)
+          isAdmin() ||
+          // Terminal State Lock: Non-admins cannot alter Completed tasks
+          (
+            existing().status != 'Completed' && (
+              // Action A: Manager edits task details before completion
+              (
+                existing().assignedBy == request.auth.uid &&
+                isManager() &&
+                incoming().status == existing().status &&
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'title', 'description', 'assignedTo', 'assignedToIds',
+                  'department', 'category', 'priority', 'startDate',
+                  'dueDate', 'attachments', 'updatedAt'
+                ])
+              ) ||
+              // Action B: Manager verifies/approves/rejects a Submitted task
+              (
+                existing().assignedBy == request.auth.uid &&
+                isManager() &&
+                existing().status == 'Submitted' &&
+                incoming().status in ['Completed', 'Rejected'] &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['status', 'feedback', 'updatedAt'])
+              ) ||
+              // Action C: Employee starts/resumes task (Pending/Rejected -> In Progress)
+              (
+                (request.auth.uid in existing().assignedToIds || existing().assignedTo == request.auth.uid) &&
+                existing().status in ['Pending', 'Rejected'] &&
+                incoming().status == 'In Progress' &&
+                incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+              ) ||
+              // Action D: Employee submits proof for review (NEVER directly Completed)
+              (
+                (request.auth.uid in existing().assignedToIds || existing().assignedTo == request.auth.uid) &&
+                existing().status in ['Pending', 'In Progress', 'Rejected'] &&
+                incoming().status == 'Submitted' &&
+                incoming().diff(existing()).affectedKeys().hasOnly([
+                  'status', 'completionProof', 'completionRemarks', 'updatedAt'
+                ])
+              )
+            )
+          )
+        );
+
+      allow delete: if isVerifiedUser() && isValidId(taskId) && (
+        isAdmin() ||
+        (isManager() && existing().assignedBy == request.auth.uid && existing().status != 'Completed')
+      );
+
+      // ------------------------------------------------------------------
+      // Subcollection: /tasks/{taskId}/comments/{commentId} (Master Gate)
+      // ------------------------------------------------------------------
+      match /comments/{commentId} {
+        function parentTask() {
+          return get(/databases/$(database)/documents/tasks/$(taskId));
+        }
+
+        function isParentParticipant() {
+          return exists(/databases/$(database)/documents/tasks/$(taskId)) && (
+            parentTask().data.assignedBy == request.auth.uid ||
+            parentTask().data.assignedTo == request.auth.uid ||
+            request.auth.uid in parentTask().data.assignedToIds
+          );
+        }
+
+        allow get: if isVerifiedUser() && isValidId(taskId) && isValidId(commentId) && (
+          isAdmin() || isParentParticipant()
+        );
+        allow list: if isVerifiedUser() && resource.data.taskId == taskId && (
+          isBootstrappedAdmin() || request.auth.uid in resource.data.participantIds
+        );
+        allow create: if isVerifiedUser() && isValidId(taskId) && isValidId(commentId) &&
+          isValidComment(incoming(), taskId, commentId) &&
+          incoming().createdAt == request.time &&
+          (isAdmin() || isParentParticipant());
+        allow update: if false;
+        allow delete: if isVerifiedUser() && isValidId(taskId) && isValidId(commentId) && (
+          isAdmin() || existing().userId == request.auth.uid
+        );
+      }
+    }
+
+    // ------------------------------------------------------------------
+    // Collection: /notifications/{notificationId}
+    // ------------------------------------------------------------------
+    match /notifications/{notificationId} {
+      function isTaskSubmissionNotification() {
+        return 'taskId' in incoming() &&
+          incoming().type in ['submitted', 'feedback'] &&
+          exists(/databases/$(database)/documents/tasks/$(incoming().taskId)) &&
+          (
+            request.auth.uid in get(/databases/$(database)/documents/tasks/$(incoming().taskId)).data.assignedToIds ||
+            get(/databases/$(database)/documents/tasks/$(incoming().taskId)).data.assignedTo == request.auth.uid
+          ) &&
+          get(/databases/$(database)/documents/tasks/$(incoming().taskId)).data.assignedBy == incoming().userId;
+      }
+
+      allow get: if isVerifiedUser() && isValidId(notificationId) && (
+        existing().userId == request.auth.uid || isAdmin()
+      );
+      allow list: if isVerifiedUser() && (
+        resource.data.userId == request.auth.uid || isBootstrappedAdmin()
+      );
+      allow create: if isVerifiedUser() && isValidId(notificationId) &&
+        isValidNotification(incoming(), notificationId) &&
+        incoming().createdAt == request.time &&
+        incoming().isRead == false &&
+        (
+          isAdmin() ||
+          isManager() ||
+          incoming().userId == request.auth.uid ||
+          isTaskSubmissionNotification()
+        );
+      allow update: if isVerifiedUser() && isValidId(notificationId) &&
+        isValidNotification(incoming(), notificationId) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().userId == existing().userId &&
+        incoming().notificationId == existing().notificationId &&
+        (
+          isAdmin() ||
+          (
+            existing().userId == request.auth.uid &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['isRead'])
+          )
+        );
+      allow delete: if isVerifiedUser() && isValidId(notificationId) && (
+        existing().userId == request.auth.uid || isAdmin()
+      );
+    }
+  }
+}

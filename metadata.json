@@ -1,0 +1,6 @@
+{
+  "name": "TaskBridge – Smart Task Management System",
+  "description": "Smart task management platform for organizations, managers, and teams to assign tasks, track progress, submit proof of completion, and verify deliverables.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
